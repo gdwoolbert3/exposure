@@ -1,14 +1,25 @@
 defmodule ExposureTest do
-  use ExUnit.Case
-
-  import Exposure
+  use ExUnit.Case, async: false
+  use Exposure
 
   setup_all do
-    %{context: :new}
+    # Record the :__mode__ that the suite was run with
+    default = Application.get_env(:exposure, :__mode__, :compare)
+    {:ok, %{default_mode: default}}
   end
 
-  describe "test_snapshot/2" do
-    test_snapshot "compares result to snapshot" do
+  setup ctx do
+    # Mode overrides only apply if suite was run normally
+    if ctx[:default_mode] == :compare do
+      mode = Access.get(ctx, :__mode__, :compare)
+      Application.put_env(:exposure, :__mode__, mode)
+    end
+
+    :ok
+  end
+
+  describe "test_snapshot/3" do
+    test_snapshot "will compare result with snapshot" do
       date = ~D[2023-07-15]
       time = ~T[21:00:00.000]
 
@@ -25,33 +36,45 @@ defmodule ExposureTest do
         tuple: {:ok, 200}
       }
     end
-  end
 
-  describe "test_snapshot/3" do
-    test_snapshot "compares result to snapshot", ctx do
+    @tag :test_tag
+    test_snapshot "will access test context", ctx do
       %{context: :old}
       |> Map.merge(ctx)
-      |> Map.take([:context, :snapshot])
+      |> Map.take([:snapshot, :test_tag])
     end
-  end
 
-  describe "handle_snapshot!/2" do
-    test "will raise an error if result doesn't match snapshot" do
-      refute System.get_env("EXPOSURE_OVERRIDE", "false") == "true"
+    # Snapshot generation will fail for this test
+    @tag __mode__: :prune
+    test_snapshot "will not run test when pruning" do
+      # Wrap flunk/0 call with apply/3 to silence dialyzer
+      # credo:disable-for-next-line Credo.Check.Refactor.Apply
+      apply(ExUnit.Assertions, :flunk, [])
+    end
+
+    test "will fail when result doesn't match snapshot" do
+      snapshot = Exposure.snapshot_file(__ENV__)
 
       assert_raise ExUnit.AssertionError, fn ->
-        handle_snapshot!("incorrect value", __ENV__)
+        Exposure.handle_snapshot("wrong", snapshot)
       end
     end
 
-    test "will raise an error if test doesn't have a snapshot", ctx do
-      message = "No snapshot for test: \"#{ctx.test}\"."
+    test "will fail with a missing snapshot" do
+      snapshot = Exposure.snapshot_file(__ENV__)
 
-      refute System.get_env("EXPOSURE_OVERRIDE", "false") == "true"
-
-      assert_raise RuntimeError, message, fn ->
-        handle_snapshot!("correct value", __ENV__)
+      assert_raise ExUnit.AssertionError, fn ->
+        Exposure.handle_snapshot(:ok, snapshot)
       end
+    end
+
+    @tag __mode__: :generate
+    test "will generate a snapshot" do
+      snapshot = Exposure.snapshot_file(__ENV__)
+      Exposure.handle_snapshot(:ok, snapshot)
+      on_exit(fn -> File.rm(snapshot) end)
+
+      assert {:ok, _} = Code.eval_file(snapshot)
     end
   end
 end
